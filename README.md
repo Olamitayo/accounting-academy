@@ -1,36 +1,40 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Accounting Scholar Nigeria
 
-## Getting Started
+The best online Accounting learning platform in Africa — Nigerian curriculum
+(WAEC/NECO, Polytechnic, University, ICAN, ANAN, ATSWA) plus international
+standards (IFRS, IAS, ISA, ACCA), taught in the simplest language possible
+while remaining academically accurate.
 
-First, run the development server:
+📐 **Start here:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system design,
+data model, folder structure, and the incremental build roadmap.
+
+## Stack
+
+Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS v4 ·
+Prisma 7 + PostgreSQL (pgvector) · Auth.js · Meilisearch · Claude/OpenAI (RAG tutor) ·
+Cloudinary · Vercel + Railway
+
+## Getting started
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+# Requires Node 22+. On this machine Node lives at ~/.local/node/bin.
+npm install
+cp .env.example .env    # fill in secrets (see comments in the file)
+npm run db:start        # local PostgreSQL 18 (embedded-postgres, port 5502)
+npx prisma migrate dev  # create/update tables
+npm run db:seed         # load the curriculum content
+npm run search:start    # local Meilisearch (binary at ~/.local/bin, port 7700)
+npm run search:index    # build the search index from Postgres
+npm run dev             # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Database schema: [prisma/schema.prisma](prisma/schema.prisma) —
+`npx prisma validate` / `npx prisma generate` work without a database;
+`npx prisma migrate dev` needs a PostgreSQL instance with the `vector`
+extension.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Status
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Increment 1 of 10 complete: architecture, full knowledge-base schema, design
+system, homepage. See the roadmap table in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#6-build-roadmap-incremental).
