@@ -1,0 +1,588 @@
+// Accounting Scholar Nigeria — knowledge-base schema
+// PostgreSQL + pgvector. See docs/ARCHITECTURE.md §5 for the narrative overview.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+// Connection URL lives in prisma.config.ts (Prisma 7). Requires pgvector:
+//   CREATE EXTENSION IF NOT EXISTS vector;
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Users & auth (Auth.js v5 adapter models + platform roles)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum Role {
+  STUDENT
+  LECTURER
+  EDITOR
+  ADMIN
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  passwordHash  String? // null for OAuth-only accounts
+  role          Role      @default(STUDENT)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts      Account[]
+  sessions      Session[]
+  progress      LessonProgress[]
+  bookmarks     Bookmark[]
+  attempts      QuizAttempt[]
+  achievements  UserAchievement[]
+  certificates  Certificate[]
+  conversations TutorConversation[]
+  revisions     LessonRevision[]    @relation("RevisionAuthor")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Curriculum: Subject → Module → Lesson → LessonSection
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Audience tracks let one lesson serve several syllabi with different depth.
+enum Track {
+  SECONDARY // WAEC / NECO Financial Accounting
+  TERTIARY // Polytechnic (ND/HND) & University (B.Sc.)
+  ICAN
+  ANAN
+  ATSWA
+  ACCA
+  PROFESSIONAL_DEV // entrepreneurs, bookkeepers, finance staff
+}
+
+enum ContentStatus {
+  DRAFT
+  IN_REVIEW
+  PUBLISHED
+  ARCHIVED
+}
+
+/// e.g. Financial Accounting, Cost Accounting, Management Accounting,
+/// Auditing, Taxation, Public Sector Accounting, IFRS, Professional Ethics.
+model Subject {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  title       String
+  description String
+  order       Int      @default(0)
+  iconKey     String? // lucide icon name for UI
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  modules Module[]
+}
+
+/// e.g. "Double Entry", "Partnership Accounts", "Variance Analysis".
+model Module {
+  id          String   @id @default(cuid())
+  subjectId   String
+  slug        String
+  title       String
+  description String
+  order       Int      @default(0)
+  tracks      Track[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  subject Subject  @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  lessons Lesson[]
+
+  @@unique([subjectId, slug])
+}
+
+model Lesson {
+  id           String        @id @default(cuid())
+  moduleId     String
+  slug         String
+  title        String
+  summary      String // 1–2 sentence plain-language summary (search + cards)
+  order        Int           @default(0)
+  status       ContentStatus @default(DRAFT)
+  version      Int           @default(1)
+  estMinutes   Int           @default(15)
+  publishedAt  DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  module       Module           @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  sections     LessonSection[]
+  questions    Question[]
+  quizzes      Quiz[]
+  references   Reference[]
+  media        MediaAsset[]
+  flashcards   Flashcard[]
+  caseStudies  CaseStudy[]
+  progress     LessonProgress[]
+  bookmarks    Bookmark[]
+  revisions    LessonRevision[]
+  chunks       KnowledgeChunk[]
+  glossaryTerms GlossaryTerm[]  @relation("LessonGlossary")
+
+  @@unique([moduleId, slug])
+  @@index([status])
+}
+
+/// The pedagogical template: every concept explains definition, why it exists,
+/// history, theories, examples (Nigerian + global), exam tips, mistakes, etc.
+enum SectionKind {
+  DEFINITION
+  WHY_IT_EXISTS
+  HISTORY
+  THEORY
+  SCHOOL_OF_THOUGHT
+  EXPLANATION
+  ILLUSTRATION // diagram/flowchart with caption
+  WORKED_EXAMPLE
+  NIGERIAN_EXAMPLE
+  GLOBAL_EXAMPLE
+  EXAM_TIP
+  COMMON_MISTAKE
+  INTERVIEW_QUESTION
+  BUSINESS_SCENARIO
+  PRACTICE
+  SOLUTION
+  KEY_POINTS // downloadable-notes summary
+}
+
+model LessonSection {
+  id        String      @id @default(cuid())
+  lessonId  String
+  kind      SectionKind
+  heading   String?
+  /// Markdown (tables, ledgers and T-accounts render via MD/HTML blocks)
+  body      String
+  order     Int         @default(0)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  lesson Lesson       @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  media  MediaAsset[]
+
+  @@index([lessonId, order])
+}
+
+/// Immutable snapshot per publish — supports versioning and rollback.
+model LessonRevision {
+  id        String   @id @default(cuid())
+  lessonId  String
+  version   Int
+  snapshot  Json // full lesson + sections at publish time
+  note      String?
+  authorId  String?
+  createdAt DateTime @default(now())
+
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  author User?  @relation("RevisionAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@unique([lessonId, version])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Scholarship: books, authors, standards, references (citations everywhere)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Author {
+  id    String @id @default(cuid())
+  name  String @unique
+  bio   String?
+  books Book[]
+}
+
+model Book {
+  id        String  @id @default(cuid())
+  title     String
+  edition   String?
+  publisher String?
+  year      Int?
+  isbn      String? @unique
+  authorId  String?
+
+  author     Author?     @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  references Reference[]
+}
+
+enum StandardBody {
+  IFRS
+  IAS
+  ISA
+  IPSAS
+  CAMA
+  FIRS
+  FRCN
+  ICAN
+  ANAN
+  OTHER
+}
+
+/// e.g. body=IAS code="IAS 16" title="Property, Plant and Equipment"
+model Standard {
+  id      String       @id @default(cuid())
+  body    StandardBody
+  code    String       @unique
+  title   String
+  summary String?
+  url     String?
+
+  references Reference[]
+}
+
+/// A citation attached to a lesson, question, or knowledge chunk.
+model Reference {
+  id         String  @id @default(cuid())
+  lessonId   String?
+  bookId     String?
+  standardId String?
+  chapter    String? // "Chapter 4" / "¶43" / "Section 3.2"
+  pages      String?
+  quote      String? // short supporting excerpt
+  note       String?
+
+  lesson   Lesson?   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  book     Book?     @relation(fields: [bookId], references: [id], onDelete: SetNull)
+  standard Standard? @relation(fields: [standardId], references: [id], onDelete: SetNull)
+  chunks   KnowledgeChunk[]
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Assessment: questions, quizzes, attempts
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum QuestionKind {
+  MCQ
+  THEORY // essay / short answer
+  PRACTICAL // computation with workings
+}
+
+enum Difficulty {
+  FOUNDATION
+  INTERMEDIATE
+  ADVANCED
+  PROFESSIONAL
+}
+
+model Question {
+  id          String       @id @default(cuid())
+  lessonId    String?
+  kind        QuestionKind
+  difficulty  Difficulty   @default(FOUNDATION)
+  tracks      Track[]
+  prompt      String // Markdown
+  /// Full model answer / marking guide (theory & practical)
+  solution    String
+  /// Step-by-step working shown progressively ("hint mode")
+  hints       String[]
+  examSource  String? // e.g. "ICAN Skills, Nov 2022, Q3"
+  status      ContentStatus @default(DRAFT)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  lesson         Lesson?          @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+  options        QuestionOption[]
+  quizLinks      QuizQuestion[]
+  attemptAnswers AttemptAnswer[]
+
+  @@index([lessonId])
+}
+
+model QuestionOption {
+  id          String  @id @default(cuid())
+  questionId  String
+  label       String // "A", "B", …
+  text        String
+  isCorrect   Boolean @default(false)
+  explanation String? // why right / why wrong — powers "review mistakes"
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, label])
+}
+
+enum QuizKind {
+  LESSON_QUIZ
+  MODULE_TEST
+  MOCK_EXAM
+}
+
+model Quiz {
+  id           String   @id @default(cuid())
+  lessonId     String?
+  kind         QuizKind @default(LESSON_QUIZ)
+  title        String
+  description  String?
+  timeLimitMin Int? // null = untimed
+  passMarkPct  Int      @default(50)
+  status       ContentStatus @default(DRAFT)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  lesson    Lesson?        @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+  questions QuizQuestion[]
+  attempts  QuizAttempt[]
+}
+
+model QuizQuestion {
+  quizId     String
+  questionId String
+  order      Int    @default(0)
+  marks      Int    @default(1)
+
+  quiz     Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@id([quizId, questionId])
+}
+
+model QuizAttempt {
+  id          String    @id @default(cuid())
+  quizId      String
+  userId      String
+  startedAt   DateTime  @default(now())
+  submittedAt DateTime?
+  scorePct    Float?
+
+  quiz    Quiz            @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  user    User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  answers AttemptAnswer[]
+
+  @@index([userId])
+}
+
+model AttemptAnswer {
+  id             String  @id @default(cuid())
+  attemptId      String
+  questionId     String
+  selectedOption String? // MCQ option label
+  freeText       String? // theory/practical response
+  isCorrect      Boolean?
+  marksAwarded   Float?
+  aiFeedback     String? // AI Study Mode marking commentary
+
+  attempt  QuizAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question Question    @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, questionId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Learning aids: glossary, flashcards, case studies, FAQs, media
+// ─────────────────────────────────────────────────────────────────────────────
+
+model GlossaryTerm {
+  id         String   @id @default(cuid())
+  term       String   @unique
+  slug       String   @unique
+  definition String // plain-language
+  example    String? // preferably Nigerian
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  lessons Lesson[] @relation("LessonGlossary")
+}
+
+model Flashcard {
+  id       String  @id @default(cuid())
+  lessonId String
+  front    String
+  back     String
+  order    Int     @default(0)
+
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+}
+
+model CaseStudy {
+  id        String   @id @default(cuid())
+  lessonId  String?
+  title     String
+  scenario  String // Markdown — real-life business scenario
+  tasks     String // questions posed to the learner
+  solution  String
+  isNigerian Boolean @default(true)
+  createdAt DateTime @default(now())
+
+  lesson Lesson? @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+}
+
+model Faq {
+  id       String @id @default(cuid())
+  question String
+  answer   String
+  order    Int    @default(0)
+}
+
+enum MediaKind {
+  IMAGE
+  DIAGRAM
+  FLOWCHART
+  VIDEO
+  PDF
+  AUDIO
+}
+
+model MediaAsset {
+  id        String    @id @default(cuid())
+  kind      MediaKind
+  url       String // Cloudinary / S3 URL
+  title     String
+  alt       String // accessibility
+  sectionId String?
+  lessonId  String?
+  createdAt DateTime  @default(now())
+
+  section LessonSection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  lesson  Lesson?        @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Student experience: progress, bookmarks, achievements, certificates
+// ─────────────────────────────────────────────────────────────────────────────
+
+model LessonProgress {
+  userId      String
+  lessonId    String
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  /// last scroll/section position for "continue learning"
+  lastSection Int       @default(0)
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@id([userId, lessonId])
+}
+
+model Bookmark {
+  userId    String
+  lessonId  String
+  createdAt DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@id([userId, lessonId])
+}
+
+model Achievement {
+  id          String @id @default(cuid())
+  slug        String @unique
+  title       String
+  description String
+  iconKey     String
+
+  earned UserAchievement[]
+}
+
+model UserAchievement {
+  userId        String
+  achievementId String
+  earnedAt      DateTime @default(now())
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  achievement Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@id([userId, achievementId])
+}
+
+model Certificate {
+  id         String   @id @default(cuid())
+  userId     String
+  title      String // completed learning path
+  serial     String   @unique
+  issuedAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AI tutor: RAG knowledge chunks (pgvector) + conversations with citations
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A retrievable chunk of verified content. Populated on lesson publish.
+/// The tutor answers ONLY from these; provenance flows into citations.
+model KnowledgeChunk {
+  id          String                      @id @default(cuid())
+  lessonId    String?
+  referenceId String?
+  content     String
+  // text-embedding vector (1536 dims). Commented out until increment 5:
+  // the local dev Postgres (embedded-postgres) has no pgvector; production
+  // (Railway/Neon) will. Re-enable with: CREATE EXTENSION vector;
+  // embedding   Unsupported("vector(1536)")?
+  tokenCount  Int?
+  createdAt   DateTime                    @default(now())
+
+  lesson    Lesson?    @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  reference Reference? @relation(fields: [referenceId], references: [id], onDelete: SetNull)
+
+  @@index([lessonId])
+}
+
+model TutorConversation {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String?
+  createdAt DateTime @default(now())
+
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages TutorMessage[]
+}
+
+enum TutorRole {
+  USER
+  ASSISTANT
+}
+
+model TutorMessage {
+  id             String    @id @default(cuid())
+  conversationId String
+  role           TutorRole
+  content        String
+  /// citations rendered under the answer: [{chunkId, source, chapter}]
+  citations      Json?
+  createdAt      DateTime  @default(now())
+
+  conversation TutorConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+}
